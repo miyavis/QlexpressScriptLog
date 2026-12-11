@@ -1,6 +1,8 @@
 package com.example.rulelog.controller;
 
 import com.example.rulelog.store.ScriptStore;
+import com.example.rulelog.store.ExecutionRecordStore;
+import com.example.rulelog.model.RuleExecutionRecord;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -9,6 +11,7 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
@@ -26,6 +29,8 @@ class PublicRuleApiTest {
     @Autowired private JdbcTemplate jdbc;
 
     @Autowired private com.example.rulelog.store.ScriptStore scriptStore;
+
+    @Autowired private ExecutionRecordStore recordStore;
 
     @Test
     void executionCapturesVariablesForDownstreamCompare() throws Exception {
@@ -156,4 +161,22 @@ class PublicRuleApiTest {
         mvc.perform(get("/api/public/rules/{id}", "missing_rule"))
                 .andExpect(status().isNotFound());
     }
-                }
+
+    @Test
+    void publicExecutionListRedactsSensitiveParams() throws Exception {
+        RuleExecutionRecord record = new RuleExecutionRecord();
+        record.setTraceId("redact_test_" + System.nanoTime());
+        record.setScriptId("points_double");
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("user", "bob");
+        params.put("password", "super-secret");
+        record.setParams(params);
+        record.setSuccess(true);
+        recordStore.save(record);
+
+        mvc.perform(get("/api/executions?limit=20"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.[?(@.traceId == '" + record.getTraceId() + "')].params.password").value("***"))
+                .andExpect(jsonPath("$.[?(@.traceId == '" + record.getTraceId() + "')].params.user").value("bob"));
+    }
+}

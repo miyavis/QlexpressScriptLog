@@ -107,15 +107,15 @@ src/main/java/com/example/rulelog/
 │   └── ServiceCallAspect.java       AOP 自动记录 Service 入口/出口
 ├── service/
 │   ├── RuleExecutionService.java    执行入口：生成 traceId → 调 QLExpress → 聚合日志 → 按行号分组 → 存记录
-│   └── ScriptVersionService.java    脚本版本历史（修改前自动快照，最新在前，最多 10 个，可单测）
+│   └── ScriptVersionService.java    脚本版本历史（rulelog-core；修改前自动快照，最多 10 个，可单测）
 ├── trace/
 │   ├── OtelTraceService.java        OpenTelemetry 桥接（执行→trace、调用→span、步骤→event）
 │   └── OtelIdGenerator.java         OTel traceId 与平台 traceId 对齐
 ├── config/
 │   └── SecurityConfig.java          读公开/写需登录（admin/viewer）
 ├── store/
-│   ├── ScriptStore.java             脚本 JSON 文件持久化（data/scripts.json）
-│   ├── ExecutionRecordStore.java    执行记录库（内存 LinkedHashMap + 落盘 JSON，重启不丢）
+│   ├── ScriptStore.java             脚本 H2 QL_SCRIPT（data/scripts.json 仅启动种子）
+│   ├── ExecutionRecordStore.java    执行记录 H2 QL_EXECUTION（默认内存；file 模式持久化）
 │   └── AuditStore.java              审计日志（H2 嵌入式，只增不改）
 ├── controller/
 │   ├── ScriptController.java        脚本 CRUD (/api/scripts)
@@ -646,6 +646,7 @@ for each card in cards:
 6. **脚本超时**：默认 5000 ms，可在 `application.yml` 的 `app.script-timeout-millis` 调整。
 7. **前端构建**：`npm run build` 会输出静态资源到 `frontend/dist`；配合 `./gradlew bootJar`（或 `./gradlew buildFrontend bootJar` 一条龙）可打进 jar 实现**单 jar 部署**（见快速启动第 3 节）。单独部署到 Nginx 也支持。
 8. **AOP 边界**：Spring AOP 拦截不了同一个 Bean 内部的自调用。Service 内部的关键业务步骤应由开发者显式调用 `StepLogger.log(步骤名, 详情)`。
+9. **生产化开关**：`app.security.records-require-auth=true` 时匿名不可读/重跑执行记录；false 时匿名可读，但 `Redaction` 会掩码 password/token/email/phone 等敏感键。`app.audit.log-params=false` 时审计只记参数键名（默认），true 才写完整值（注意敏感信息）。`app.rate-limit.*` 是单进程 IP 固定窗口（执行 60/分、其他 240/分），多实例请在网关/Redis 做。`/actuator/health` 仅暴露健康，Docker 探针使用；生产不要开启其他端点。
 
 ---
 
@@ -791,4 +792,4 @@ for each card in cards:
 - [`.dockerignore`](.dockerignore)：排除构建产物、本地数据与 IDE 文件
 - [`DOCKER_DEPLOY.md`](DOCKER_DEPLOY.md)：Railway 部署步骤
 
-免费实例会休眠、重启后执行记录从磁盘恢复（落盘 JSON），仅适合演示；生产请自行接数据库并收紧安全策略。
+默认内存模式：脚本/执行记录/审计都在 H2 内存，重启丢失；`data/*.json` 仅作种子（脚本按 ID 补充缺失项，执行记录/比对表非空时不覆盖）。要重启保留：`--spring.profiles.active=file --app.data-dir=/data` 并挂载持久卷（单实例），不要依赖“落盘 JSON”。生产建议外部 DB + 鉴权/限流/备份（见注意事项 9）。

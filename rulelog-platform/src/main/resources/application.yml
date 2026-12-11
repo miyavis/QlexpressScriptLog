@@ -1,5 +1,6 @@
 server:
   port: 8080
+  shutdown: graceful
 
 spring:
   application:
@@ -16,6 +17,17 @@ spring:
   sql:
     init:
       mode: always
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
 
 app:
   # 脚本 JSON 文件存放目录。
@@ -25,6 +37,15 @@ app:
   data-dir: data
   # 执行记录内存保留上限
   max-execution-records: 200
+  # 审计是否记录完整参数：false 只记键名（推荐）；true 会把参数写入审计，注意敏感信息
+  audit:
+    log-params: false
+  # 简单 IP 固定窗口限流（单进程内存）；多实例请在网关/Redis 做
+  rate-limit:
+    enabled: true
+    execution-per-minute: 60
+    general-per-minute: 240
+    use-forwarded-for: false
   # 脚本执行超时（毫秒）
   script-timeout-millis: 5000
   # 可选 API 鉴权 token：留空=关闭（Demo 零配置可用）；配置后 /api/* 需带 X-Api-Token 头
@@ -41,3 +62,6 @@ app:
     enabled: true
     admin-password: admin123
     viewer-password: viewer123
+    # 执行记录/重跑是否要求登录：true 匿名不可读/重跑；false 匿名可读但脱敏敏感参数（Demo 默认）
+    records-require-auth: false
+    redact-sensitive-params: true

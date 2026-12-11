@@ -23,10 +23,11 @@ import java.nio.file.Paths;
 import java.util.List;
 
 /**
- * 启动数据加载：把 data/*.json（主存储）全量灌入 H2 镜像表。
+ * 启动数据加载：JSON 种子与 H2 镜像表的关系。
  *
- * 设计：JSON 仍是唯一事实源（写操作照旧落 JSON）；H2 每次启动重建一致性快照，
- * 供统一查询 / SDK / 对外 API 使用。这样换机器只拷 data 目录即可，H2 不需要持久化。
+ * 脚本（QL_SCRIPT）按 ID 补充缺失项，不覆盖已有脚本/运行时数据；
+ * 执行记录与比对数据属运行时数据，表非空时不用 JSON 覆盖（需清空 H2/数据文件才重置）。
+ * 这样运行中的脚本/记录不会被启动时的 data/*.json 重置。
  */
 @Component
 @Order(1)
@@ -48,8 +49,7 @@ public class JsonToH2LoadRunner implements ApplicationRunner {
     @Override
     public void run(ApplicationArguments args) {
         log.info("H2 镜像数据目录: {}", dataDir.toAbsolutePath());
-        reload("scripts.json", "QL_SCRIPT", Script::getId, Script::getName, s -> null,
-                Script::getUpdatedAt, new TypeReference<List<Script>>() {});
+        mergeScripts(read("scripts.json", new TypeReference<List<Script>>() {}));
         reload("executions.json", "QL_EXECUTION", RuleExecutionRecord::getTraceId, r -> null,
                 RuleExecutionRecord::getScriptId, RuleExecutionRecord::getStartTime,
                 new TypeReference<List<RuleExecutionRecord>>() {});
@@ -74,7 +74,43 @@ public class JsonToH2LoadRunner implements ApplicationRunner {
         }
     }
 
-    /** 文件存在才用 JSON 覆盖 H2；不存在则保留 Store 预置的种子数据 */
+    /** 脚本按 ID 补充：缺失才插入，已存在（含运行时修改）一律保留。 */
+    private void mergeScripts(List<Script> scripts) {
+        if (scripts == null) {
+            log.info("scripts.json 不存在，保留 H2 QL_SCRIPT 现有数据");
+            return;
+        }
+        int inserted = 0;
+        int skipped = 0;
+        for (Script script : scripts) {
+            String id = script == null ? null : script.getId();
+            if (id == null) continue;
+            int existing = countWhere("QL_SCRIPT", id);
+            if (existing < 0) {
+                skipped++;
+                continue;
+            }
+            if (existing > 0) {
+                skipped++;
+                continue;
+            }
+            upsert("QL_SCRIPT", id, script.getName(), null, script.getUpdatedAt(), script);
+            inserted++;
+        }
+        log.info("QL_SCRIPT 补充 {} 条（JSON），保留已有/跳过 {} 条；不覆盖运行时脚本", inserted, skipped);
+    }
+
+    private int countWhere(String table, String id) {
+        try {
+            Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM " + table + " WHERE ID=?", Integer.class, id);
+            return n == null ? 0 : n;
+        } catch (Exception e) {
+            log.warn("检查 {} 失败 [{}]: {}", table, id, e.getMessage());
+            return -1;
+        }
+    }
+
+    /** 表为空时用 JSON 初始化；非空保留运行时数据（不覆盖） */
     private <T> void reload(String file, String table, java.util.function.Function<T, String> idOf,
                             java.util.function.Function<T, String> nameOf,
                             java.util.function.Function<T, String> ruleIdOf,

@@ -18,7 +18,15 @@ RUN chmod +x ./gradlew \
 
 # Keep the runtime image small; Java 17 runs this Java 17-targeted application.
 FROM eclipse-temurin:17-jre-alpine
+RUN addgroup -S rulelog && adduser -S -G rulelog rulelog
 WORKDIR /app
-COPY --from=backend /workspace/app.jar ./app.jar
+RUN mkdir -p /data && chown rulelog:rulelog /data
+COPY --from=backend --chown=rulelog:rulelog /workspace/app.jar ./app.jar
+# 按容器内存限制设置堆上限，避免容器 OOM 前 JVM 自己缩小；UTF-8 保证日志/参数中文
+ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75 -Dfile.encoding=UTF-8"
+USER rulelog
 EXPOSE 8080
-CMD ["sh", "-c", "exec java -Dfile.encoding=UTF-8 -Dserver.port=${PORT:-8080} -jar /app/app.jar"]
+# Actuator health（仅暴露 /actuator/health）供编排系统探针；wget 来自 busybox
+HEALTHCHECK --interval=30s --timeout=3s --start-period=30s --retries=3 \
+    CMD wget -qO- "http://127.0.0.1:${PORT:-8080}/actuator/health" >/dev/null || exit 1
+CMD ["sh", "-c", "exec java -Dserver.port=${PORT:-8080} -jar /app/app.jar"]

@@ -35,6 +35,15 @@ public class SecurityConfig {
     @Value("${app.api-token:}")
     private String apiToken;
 
+    @Value("${app.security.admin-password:admin123}")
+    private String adminPassword;
+
+    @Value("${app.security.viewer-password:viewer123}")
+    private String viewerPassword;
+
+    @Value("${app.security.records-require-auth:false}")
+    private boolean recordsRequireAuth;
+
     private static final Logger log = LoggerFactory.getLogger(SecurityConfig.class);
 
     @Bean
@@ -49,6 +58,8 @@ public class SecurityConfig {
                         .requestMatchers("/api/audit").hasRole("ADMIN")
                         // 认证状态探测：需认证（返回 401 让前端弹登录框）
                         .requestMatchers("/api/auth/status").hasAnyRole("ADMIN", "VIEWER")
+                        // 健康检查供 Docker/网关探针使用
+                        .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
                         // 对外公开 API：全部放行（外部系统集成用）
                         .requestMatchers("/api/public/**").permitAll()
                         // 执行类接口公开（不修改持久数据，Demo 核心体验）
@@ -83,19 +94,24 @@ public class SecurityConfig {
     }
 
     @Bean
-    public UserDetailsService userDetailsService(
-            @Value("${app.security.admin-password:admin123}") String adminPwd,
-            @Value("${app.security.viewer-password:viewer123}") String viewerPwd) {
+    public UserDetailsService userDetailsService() {
         return new InMemoryUserDetailsManager(
-                User.withUsername("admin").password("{noop}" + adminPwd).roles("ADMIN").build(),
-                User.withUsername("viewer").password("{noop}" + viewerPwd).roles("VIEWER").build()
+                User.withUsername("admin").password("{noop}" + adminPassword).roles("ADMIN").build(),
+                User.withUsername("viewer").password("{noop}" + viewerPassword).roles("VIEWER").build()
         );
     }
 
     @EventListener(ApplicationReadyEvent.class)
     public void warnIfPublicEndpointsOpen() {
-        if (securityEnabled && (apiToken == null || apiToken.isBlank())) {
+        if (!securityEnabled) return;
+        if (apiToken == null || apiToken.isBlank()) {
             log.warn("app.api-token 未配置：/api/public/** 与执行接口公开，生产部署请设置 token 或在网关层鉴权");
+        }
+        if ("admin123".equals(adminPassword) || "viewer123".equals(viewerPassword)) {
+            log.warn("使用内置默认密码（admin123/viewer123）：生产请通过 app.security.admin-password / viewer-password 修改");
+        }
+        if (!recordsRequireAuth) {
+            log.warn("app.security.records-require-auth=false：执行记录对匿名用户可读（敏感参数已脱敏），生产建议设 true");
         }
     }
 }

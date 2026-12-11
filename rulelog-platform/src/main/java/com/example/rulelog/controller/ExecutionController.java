@@ -5,10 +5,13 @@ import com.example.rulelog.model.RuleExecutionRecord;
 import com.example.rulelog.model.Script;
 import com.example.rulelog.service.RuleExecutionService;
 import com.example.rulelog.store.ExecutionRecordStore;
+import com.example.rulelog.util.JsonUtils;
+import com.example.rulelog.util.Redaction;
 import com.example.rulelog.util.RequestValidator;
 import com.example.rulelog.util.ScriptValidator;
 import com.example.rulelog.express.Express4Engine;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -30,6 +33,15 @@ public class ExecutionController {
     @Value("${app.script-timeout-millis:5000}")
     private long scriptTimeoutMillis;
 
+    @Value("${app.security.records-require-auth:false}")
+    private boolean recordsRequireAuth;
+
+    @Value("${app.security.redact-sensitive-params:true}")
+    private boolean redactSensitiveParams;
+
+    @Value("${app.audit.log-params:false}")
+    private boolean auditLogParams;
+
     public ExecutionController(RuleExecutionService ruleExecutionService,
                                ExecutionRecordStore recordStore,
                                Express4Engine engine,
@@ -50,7 +62,8 @@ public class ExecutionController {
                                    @RequestBody(required = false) java.util.Map<String, Object> params)
             throws Exception {
         RequestValidator.validateParams(params);
-        auditStore.record(currentActor(), "RUN", scriptId, params == null ? "" : String.valueOf(params));
+        auditStore.record(currentActor(), "RUN", scriptId,
+                params == null ? "" : (auditLogParams ? String.valueOf(params) : Redaction.summarizeParams(params)));
         // 执行错误已被 RuleExecutionService 转成 record 内的 errorMessage 展示；
         // 这里不再包一层 RuntimeException（会把内部异常信息经 GlobalExceptionHandler 泄漏）
         RuleExecutionRecord record = ruleExecutionService.run(scriptId, params);
@@ -150,10 +163,40 @@ public class ExecutionController {
         return "anonymous";
     }
 
+    private boolean isAnonymous() {
+        try {
+            org.springframework.security.core.Authentication auth =
+                    org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+            return auth == null || !auth.isAuthenticated() || "anonymousUser".equals(auth.getPrincipal());
+        } catch (Exception ignored) {
+            return true;
+        }
+    }
+
+    private RuleExecutionRecord guard(RuleExecutionRecord record) {
+        if (recordsRequireAuth && isAnonymous()) {
+            throw new AccessDeniedException("执行记录需要登录");
+        }
+        return record;
+    }
+
+    /** 公开模式下对匿名用户脱敏；登录用户/records-require-auth 模式返回完整记录。 */
+    private RuleExecutionRecord visible(RuleExecutionRecord record) {
+        if (record == null || recordsRequireAuth || !redactSensitiveParams || !isAnonymous()) {
+            return record;
+        }
+        RuleExecutionRecord copy = JsonUtils.mapper().convertValue(record, RuleExecutionRecord.class);
+        copy.setParams(Redaction.redactParams(record.getParams()));
+        return copy;
+    }
+
     /** 执行记录列表（最近优先，limit 默认 50，归一到 1..200） */
     @GetMapping
     public List<RuleExecutionRecord> list(@RequestParam(required = false, defaultValue = "50") int limit) {
-        return recordStore.listRecent(RequestValidator.normalizeLimit(limit));
+        if (recordsRequireAuth && isAnonymous()) {
+            throw new AccessDeniedException("执行记录需要登录");
+        }
+        return recordStore.listRecent(RequestValidator.normalizeLimit(limit)).stream().map(this::visible).toList();
     }
 
     /** 清空所有执行记录 */
@@ -167,11 +210,14 @@ public class ExecutionController {
     /** 单条执行记录详情（含日志、调用链） */
     @GetMapping("/{traceId}")
     public RuleExecutionRecord get(@PathVariable String traceId) {
+        if (recordsRequireAuth && isAnonymous()) {
+            throw new AccessDeniedException("执行记录需要登录");
+        }
         RuleExecutionRecord record = recordStore.get(traceId);
         if (record == null) {
             throw new NotFoundException("执行记录不存在: " + traceId);
         }
-        return record;
+        return visible(guard(record));
     }
 
     /** 用历史记录的参数快照重新执行（用当前保存的脚本，生成新 traceId 的新记录） */
@@ -181,15 +227,20 @@ public class ExecutionController {
         if (old == null) {
             throw new NotFoundException("执行记录不存在: " + traceId);
         }
+        guard(old);
         auditStore.record(currentActor(), "RERUN", old.getScriptId(), "rerun of " + traceId);
-        return ruleExecutionService.run(old.getScriptId(), old.getParams());
+        RuleExecutionRecord fresh = ruleExecutionService.run(old.getScriptId(), old.getParams());
+        return visible(fresh);
     }
 
     /** 查询某脚本的所有执行记录（最近优先，供脚本页右侧展示日志一一对应） */
     @GetMapping("/script/{scriptId}")
     public List<RuleExecutionRecord> listByScript(@PathVariable String scriptId,
                                                   @RequestParam(required = false, defaultValue = "50") int limit) {
-        return recordStore.listByScript(scriptId, RequestValidator.normalizeLimit(limit));
+        if (recordsRequireAuth && isAnonymous()) {
+            throw new AccessDeniedException("执行记录需要登录");
+        }
+        return recordStore.listByScript(scriptId, RequestValidator.normalizeLimit(limit)).stream().map(this::visible).toList();
     }
 
     /** 保存前静态校验：检查语法与未定义变量（不执行脚本） */
