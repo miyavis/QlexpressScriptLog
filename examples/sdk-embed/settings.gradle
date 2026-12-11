@@ -1,0 +1,8 @@
+rootProject.name = 'rulelog-sdk-embed'
+
+// 复合构建：直接引用 rulelog-core 源码/项目，不发布 jar，也不经过 JitPack。
+includeBuild('../..') {
+    dependencySubstitution {
+        substitute module('com.github.miyavis:rulelog-core') using project(':rulelog-core')
+    }
+}

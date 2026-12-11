@@ -1,6 +1,6 @@
 # rulelog-core 外部接入 Demo
 
-演示外部 Java 项目如何引入 SDK、从 `QL_RULE` 表加载规则、执行并拿到 `result` + `traceId`。
+演示外部 Java 项目如何引入 SDK、从 `QL_RULE` 表加载规则、执行并拿到 `result` + `traceId`。内部系统不发布 jar 的嵌入示例见 `sdk-embed/`。
 
 ## 运行
 

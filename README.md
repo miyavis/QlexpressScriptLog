@@ -251,7 +251,10 @@ git push origin v1.1.0
 
 平台规则可被外部 Java 项目或任意语言系统调用——规则统一存 `QL_RULE` 表，SDK 与 API 共用 core 引擎。
 
-**Java SDK（Maven/Gradle + JitPack）**：
+**Java SDK（外部发布/JitPack 场景）**：
+
+> 内部系统优先走下面的“SDK 嵌入（不发布 jar）”，用 `includeBuild` 引用源码；不要默认用 JitPack 根项目（它不是 core 库）。
+
 ```gradle
 repositories { maven { url 'https://jitpack.io' } }
 dependencies { implementation 'com.github.miyavis:rulelog-core:v1.1.6' }
@@ -270,6 +273,13 @@ t.getSteps(); t.getCalls(); t.getTraceId();
 // 远程规则：不放本地库，直接调平台公开接口（需要 GET /api/public/rules/{{id}} 详情接口）
 RuleLoader remote = new HttpRuleLoader.builder("https://example-host:8080").token("...").build();
 RuleEngine remoteEngine = RuleEngine.builder().loader(remote).build();
+
+**内部系统 SDK 嵌入（不发布 jar）**：
+- 运行示例：`examples/sdk-embed`（Gradle `includeBuild` + H2 + `@RuleFunction` + `runByIdWithTrace`）：`./gradlew -p examples/sdk-embed run`
+- Spring Boot 装配示例：`examples/sdk-embed-spring`（Boot 3.2 + `RuleEngine` Bean + `JdbcRuleLoader` + `/api/run`）：`./gradlew -p examples/sdk-embed-spring test` / `bootRun`
+- 详细接入/边界：`docs/sdk-embedding.md`
+- 核心要点：只引 `rulelog-core`；用内部 `DataSource` 读 `QL_RULE`；把内部 Service 标 `@RuleFunction` 后 `scanFunctions`；平台函数不会自动可用；SDK 不自动写执行记录/审计，需自行落库或保留平台能力。
+- 不发布 jar 时，Gradle 用 `includeBuild` 引用源码；Maven 没有 artifact 很难消费，需内部仓库/源码包或评估改 Gradle。
 
 平台内置 Service 已用 `@RuleFunction(name="查询用户等级", params=@RuleParam(...))` 标注——加注解即自动注册到画布下拉、帮助页、日志中文名与参数定义。
 

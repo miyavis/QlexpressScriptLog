@@ -1,0 +1,26 @@
+plugins {
+    id 'java'
+    id 'application'
+}
+
+group = 'com.example.demo'
+version = '1.0.0'
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    // 由 includeBuild 替代为 rulelog-core 项目；不依赖已发布 jar。
+    implementation 'com.github.miyavis:rulelog-core:1.1.6-SNAPSHOT'
+    implementation 'com.h2database:h2:2.2.224'
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+application {
+    mainClass = 'com.example.embed.SdkEmbedDemo'
+}
