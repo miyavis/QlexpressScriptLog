@@ -1,0 +1,14 @@
+# 文件持久化配置（非默认 profile）
+#
+# 用法：
+#   ./gradlew bootRun --args='--spring.profiles.active=file'
+#   或 java -jar rule-log-1.1.6.jar --spring.profiles.active=file
+#   生产：设置 SPRING_PROFILES_ACTIVE=file，并把 app.data-dir 指向绝对路径、挂载数据卷。
+#
+# 效果：
+# - H2 文件库：${app.data-dir}/rulelog.mv.db，脚本/执行记录/比对数据重启保留。
+# - 启动时 JSON 种子（data/*.json）只在对应表为空时加载；运行时数据不被覆盖。
+# - 需要回到种子/全量重置：停止服务，删除 ${app.data-dir}/rulelog.mv.db（与 .trace.db 如有）后重启。
+spring:
+  datasource:
+    url: jdbc:h2:file:${app.data-dir:data}/rulelog;DB_CLOSE_ON_EXIT=FALSE

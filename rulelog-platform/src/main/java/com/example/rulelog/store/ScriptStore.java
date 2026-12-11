@@ -1,10 +1,12 @@
 package com.example.rulelog.store;
 
+import com.example.rulelog.config.DataFiles;
 import com.example.rulelog.model.Script;
 import org.h2.jdbcx.JdbcDataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
@@ -27,22 +29,30 @@ public class ScriptStore {
             + "ID VARCHAR(64) PRIMARY KEY, NAME VARCHAR(128), RULE_ID VARCHAR(64), "
             + "SORT_TIME BIGINT, DATA CLOB)";
 
-    private final H2JsonTable table;
+    private H2JsonTable table;
 
     @Autowired
-    public ScriptStore(JdbcTemplate jdbc) {
+    public ScriptStore(JdbcTemplate jdbc, @Value("${app.data-dir:data}") String dataDir) {
+        init(jdbc, dataDir);
+    }
+
+    /** 测试构造：独立内存 H2 实例（不读 data/scripts.json，保持测试独立） */
+    public ScriptStore(String ignoredDataDir) {
+        init(testJdbc("scriptstore"), null);
+    }
+
+    private void init(JdbcTemplate jdbc, String dataDir) {
         this.table = new H2JsonTable(jdbc, "QL_SCRIPT", DDL);
         if (table.count() == 0) {
+            if (dataDir != null && DataFiles.exists(dataDir, "scripts.json")) {
+                log.info("QL_SCRIPT 为空且存在 scripts.json，跳过内置示例，由 JsonToH2LoadRunner 初始化");
+                return;
+            }
             for (Script s : defaultScripts()) {
                 table.upsert(s.getId(), s.getName(), null, s.getUpdatedAt(), s);
             }
             log.info("H2 脚本表为空，已写入 {} 条内置示例", defaultScripts().size());
         }
-    }
-
-    /** 测试构造：独立内存 H2 实例 */
-    public ScriptStore(String ignoredDataDir) {
-        this(testJdbc("scriptstore"));
     }
 
     static JdbcTemplate testJdbc(String prefix) {

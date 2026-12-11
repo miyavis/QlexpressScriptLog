@@ -32,7 +32,7 @@ public class Express4Engine {
     private final FunctionAliasRegistry aliasRegistry = new FunctionAliasRegistry();
 
     public Express4Engine(UserService userService, DiscountService discountService) {
-        this.core = new RuleEngine(5000L);
+        this.core = new RuleEngine(5000L, false);
         registerBusinessFunctions(userService, discountService);
     }
 

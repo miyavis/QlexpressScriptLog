@@ -20,7 +20,7 @@ import java.util.UUID;
 
 /**
  * 脚本管理：新增、修改、删除、列出脚本。
- * 脚本持久化为 data/scripts.json（由 ScriptStore 负责）。
+ * 脚本运行时持久化到 H2 的 QL_SCRIPT 表（由 ScriptStore 负责）；data/scripts.json 仅为启动种子。
  * 脚本执行统一走 {@link com.example.rulelog.controller.ExecutionController#run}。
  */
 @RestController
@@ -53,7 +53,7 @@ public class ScriptController {
         return script;
     }
 
-    /** 新增脚本（id 用 UUID，避免同毫秒连续创建碰撞覆盖；持久化到 JSON 文件） */
+    /** 新增脚本（id 用 UUID，避免同毫秒连续创建碰撞覆盖；持久化到 H2 QL_SCRIPT 表） */
     @PostMapping
     public Script create(@RequestBody ScriptRequest request) {
         validate(request);
@@ -209,5 +209,4 @@ public class ScriptController {
         }
     }
 }
-
 

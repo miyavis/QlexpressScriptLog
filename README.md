@@ -12,7 +12,7 @@
 - 脚本与内部日志**一一对应**（traceId 贯穿），不会串号
 - 支持**中文脚本**（如果/则/否则/返回/等于……），降低业务人员阅读门槛
 - 天然兼容**卡片化创作**：脚本可由外部标记器/卡片画布转换生成，观测能力锚定脚本文本，无需感知脚本来源（见「卡片化脚本适配方案」章节）
-- 脚本与执行记录均持久化为 JSON 文件（重启不丢，Demo 简化；生产可换 DB）
+- 脚本/执行记录/比对数据运行时存 H2（默认内存，重启清空；可用 `file` profile 持久化到文件），`data/*.json` 只是启动种子
 
 ---
 
@@ -70,7 +70,7 @@
 
 8. **安全边界显式化**：脚本执行有超时（默认 5s）；`Express4Engine` 用空白名单 `QLSecurityStrategy.whiteList(emptySet)` 禁止脚本访问任何 Java 类/系统资源（测试已验证 RCE 被拦），业务能力只走注册函数。
 
-9. **简单可实现优先**：脚本与执行记录持久化到 JSON 文件（相对路径锚定应用所在目录；原子写、坏文件兜底），重启不丢。审计日志另存 H2 嵌入式 DB（追加写、只增不改），脚本可标记分支/评审状态/环境（dev/staging/prod）。RBAC 采用读公开、写需登录（Demo 免登录浏览，写操作弹登录框），生产可改密码并接外部用户源。
+9. **简单可实现优先**：运行时数据存 H2（默认内存；`--spring.profiles.active=file` 时落 `${app.data-dir}/rulelog.mv.db`，重启保留），`data/*.json` 只在对应表为空时作为种子加载，运行时数据不被覆盖。审计日志同样在 H2（内存模式重启清空，file 模式保留），脚本可标记分支/评审状态/环境（dev/staging/prod）。RBAC 采用读公开、写需登录（Demo 免登录浏览，写操作弹登录框），生产可改密码并接外部用户源。
 
 ---
 
@@ -263,19 +263,28 @@ RuleEngine engine = RuleEngine.builder().loader(loader)
 Result r = engine.runById("vip_discount", Map.of("user", "张三"));
 r.getValue(); r.getTraceId();
 ```
+// 带追踪：脚本 记录日志 步骤 + 调用方埋点的服务调用（core 无 AOP，Service 调用需手动 beginCall/endCall 或用平台）
+TraceRunResult t = engine.runByIdWithTrace("vip_discount", Map.of("user", "张三"));
+t.getSteps(); t.getCalls(); t.getTraceId();
+
+// 远程规则：不放本地库，直接调平台公开接口（需要 GET /api/public/rules/{{id}} 详情接口）
+RuleLoader remote = new HttpRuleLoader.builder("https://example-host:8080").token("...").build();
+RuleEngine remoteEngine = RuleEngine.builder().loader(remote).build();
+
 平台内置 Service 已用 `@RuleFunction(name="查询用户等级", params=@RuleParam(...))` 标注——加注解即自动注册到画布下拉、帮助页、日志中文名与参数定义。
 
 **HTTP API（跨语言）**：
 ```
 GET  /api/public/rules                  规则列表
+GET  /api/public/rules/{id}             规则详情（含脚本文本 + 参数契约，SDK 远程加载用）
 GET  /api/public/rules/{id}/contract    参数契约（含中文名/嵌套对象/数组）
 POST /api/public/run                    执行
      Body: {"rule":"vip_discount","params":{"user":"张三"}}
      → {"success":true,"result":0.8,"traceId":"..."}
 ```
-三个接口均公开访问；`traceId` 可用于在平台内下钻完整执行日志。建表 DDL 见 `rulelog-core/src/main/resources/sql/`。
+四个接口均公开访问（`/api/public/rules/{id}` 详情含脚本文本与参数契约，供 SDK 远程加载）；`traceId` 可用于在平台内下钻完整执行日志。建表 DDL 见 `rulelog-core/src/main/resources/sql/`。
 
-**H2 数据层**：`data/*.json` 是固定种子（文件不会随运行改变）；每次启动由 `JsonToH2LoadRunner` 把脚本、执行记录、比对规则/历史/定时任务全量灌入 H2，**运行时所有读写都走 H2**（`QL_SCRIPT` / `QL_EXECUTION` / `QL_COMPARE_*`），`QL_RULE` 同时由 `RuleMigrationRunner` 同步。可通过 `GET /api/public/data-stats` 查看各表行数验证加载结果。注意：运行时产生的新数据只存在于本次进程的 H2 中，重启后由 JSON 种子重新初始化。
+**H2 数据层**：`data/*.json` 只是启动种子（运行时不写这些文件）。默认 H2 内存模式（`jdbc:h2:mem:rulelog`），每次启动由 `JsonToH2LoadRunner` 把种子载入 H2，运行时所有读写走 H2（`QL_SCRIPT` / `QL_EXECUTION` / `QL_COMPARE_*`），`QL_RULE` 由 `RuleMigrationRunner` 同步——**重启会丢运行时产生的脚本/执行记录/比对数据**。需要持久化用 `--spring.profiles.active=file`（H2 文件库 `${app.data-dir}/rulelog.mv.db`）：种子只在对应表为空时加载，运行时数据不被覆盖，重置需删除该文件。可通过 `GET /api/public/data-stats` 查看各表行数验证加载结果。
 
 ### 比对画布（P2）
 
@@ -625,13 +634,13 @@ for each card in cards:
 
 ## 注意事项与扩展建议
 
-1. **执行记录落盘 JSON**：`ExecutionRecordStore` 用 `LinkedHashMap`（插入顺序 + `synchronized`）并原子写到 `data/executions.json`，重启不丢；坏文件安全降级为空库。每次执行另带 W3C `traceparent` 字段（由 traceId 映射）。
-   - **审计日志（H2）**：`AuditStore` 用嵌入式 H2 表 `audit_log` 记录 CREATE/UPDATE/DELETE/RUN/REVIEW/BRANCH/PUBLISH 操作（谁/何时/动作/对象），`GET /api/audit` 查询；脚本页「审计日志」按钮可展开查看。H2 内存模式，重启清空审计。
+1. **执行记录存储（H2，默认内存）**：`ExecutionRecordStore` 把整条记录以 JSON 存进 `QL_EXECUTION.DATA`，默认内存模式重启清空；`--spring.profiles.active=file` 时落 `${app.data-dir}/rulelog.mv.db` 并保留。`data/executions.json` 只是种子（通常不存在/为空），不是运行时落盘文件。每次执行另带 W3C `traceparent` 字段（由 traceId 映射）。
+   - **审计日志（H2）**：`AuditStore` 用嵌入式 H2 表 `audit_log` 记录 CREATE/UPDATE/DELETE/RUN/REVIEW/BRANCH/PUBLISH 操作（谁/何时/动作/对象），`GET /api/audit` 查询；脚本页「审计日志」按钮可展开查看。H2（内存模式重启清空；file 模式保留）审计。
    - **OpenTelemetry**：`OtelTraceService` 把每次执行映射为 OTel trace（traceId 与平台一致），Service 调用为 child span、脚本打印为 event；`app.otel.endpoint` 留空时只建 span 不导出（零告警），配置 OTLP/HTTP 端点后推送 collector。
    - **RBAC（读公开、写需登录）**：`app.security.enabled` 默认 true——GET 与执行类接口公开，脚本增删改/评审/发布/分支/清空记录需认证（内置 admin / viewer，密码可配），`/api/audit` 仅 ADMIN。前端遇到 401 自动弹登录框并重试。本地开发可设 `APP_SECURITY_ENABLED=false` 完全免登录。生产请改默认密码并接外部用户源。
    - **分支/评审/环境**：脚本带 `branch`（默认 main）、`reviewStatus`（draft→review→published/驳回）、`environment`（dev/staging/prod）；保存已发布脚本自动回草稿，需重新评审。前端提供分支切换、评审按钮、环境筛选。
 2. **前后端单测**：前端（`cd frontend && npm run test`，183 个用例）覆盖 composables 纯逻辑（画布生成/反解析/合并启发式/hash/结构配对、函数注册表、统一 API 封装、行级日志展示（含执行摘要）、执行时间轴、调用拓扑、导出、脚本导入导出、版本历史、行级 diff、列表筛选）+ store 导出完整性 + round-trip 性质测试（画布生成的脚本反解析再生成必须逐字一致）；后端（`./gradlew test`）覆盖函数注册表、错误摘要器、版本历史、引擎安全策略（沙箱白名单）、脚本持久化（原子写）、请求校验、行号匹配、执行链路集成、保存前静态校验、历史参数重跑。
-3. **脚本文件路径（换机器必看）**：`data` 为相对路径时锚定**应用所在目录**（开发运行=项目根目录；打 jar 运行=jar 所在目录），项目拷到任何机器/位置都能找到，不受“从哪个目录启动”影响。给别人的机器上请**一起拷 `data/scripts.json`**，否则对方首次启动只会看到内置示例脚本；若该文件损坏/手工编辑写坏，程序会在日志里备份为 `scripts.json.bak-时间戳` 并用内置示例启动，修正后重命名回 `scripts.json` 重启即可恢复。启动日志会打印“脚本数据目录（解析后绝对路径）”，可用来确认实际读取位置。
+3. **脚本文件路径（换机器必看）**：`data` 为相对路径时锚定**应用所在目录**（开发运行=项目根目录；打 jar 运行=jar 所在目录），项目拷到任何机器/位置都能找到，不受“从哪个目录启动”影响。给别人的机器上请**一起拷 `data/` 下的种子（`scripts.json` 等）**，否则对方首次启动只会看到内置示例脚本；若启用 `file` 持久化并要保留已编辑/已执行数据，需要连同 `rulelog.mv.db` 一起拷（或把数据目录挂为卷）；若该文件损坏/手工编辑写坏，程序会在日志里备份为 `scripts.json.bak-时间戳` 并用内置示例启动，修正后重命名回 `scripts.json` 重启即可恢复。启动日志会打印“脚本数据目录（解析后绝对路径）”，可用来确认实际读取位置。
 4. **安全策略（已加固）**：`Express4Engine` 使用**空白名单** `QLSecurityStrategy.whiteList(Collections.emptySet())`——脚本只能调用通过 `addFunction` 注册的业务函数与 QLExpress 内建表达式，**无法访问 Java 类/反射/文件系统/系统命令**（单元测试已验证恶意脚本被拦、业务脚本不误伤）。
 5. **可选 API 鉴权**：`application.yml` 的 `app.api-token` 默认空=关闭（Demo 零配置可用）；公网生产部署建议设置环境变量 `APP_API_TOKEN=xxx` 启用——启用后所有 `/api/*` 需带 `X-Api-Token` 头，否则 401。前端在浏览器控制台执行 `localStorage.setItem("rulelog-api-token", "xxx")` 即可让页面带上该头（静态资源不受保护，页面仍可打开）。
 6. **脚本超时**：默认 5000 ms，可在 `application.yml` 的 `app.script-timeout-millis` 调整。

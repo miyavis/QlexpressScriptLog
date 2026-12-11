@@ -9,6 +9,10 @@ import org.springframework.security.core.userdetails.User;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.provisioning.InMemoryUserDetailsManager;
 import org.springframework.security.web.SecurityFilterChain;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 
 /**
  * Spring Security：公开 Demo 采用「读公开、写需登录」模式。
@@ -27,6 +31,11 @@ public class SecurityConfig {
 
     @Value("${app.security.enabled:true}")
     private boolean securityEnabled;
+
+    @Value("${app.api-token:}")
+    private String apiToken;
+
+    private static final Logger log = LoggerFactory.getLogger(SecurityConfig.class);
 
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
@@ -81,5 +90,12 @@ public class SecurityConfig {
                 User.withUsername("admin").password("{noop}" + adminPwd).roles("ADMIN").build(),
                 User.withUsername("viewer").password("{noop}" + viewerPwd).roles("VIEWER").build()
         );
+    }
+
+    @EventListener(ApplicationReadyEvent.class)
+    public void warnIfPublicEndpointsOpen() {
+        if (securityEnabled && (apiToken == null || apiToken.isBlank())) {
+            log.warn("app.api-token 未配置：/api/public/** 与执行接口公开，生产部署请设置 token 或在网关层鉴权");
+        }
     }
 }

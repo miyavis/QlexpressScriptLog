@@ -9,6 +9,7 @@ import com.example.rulelog.param.ParamDef;
 import com.example.rulelog.param.ParamValidator;
 import com.example.rulelog.service.RuleExecutionService;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import javax.sql.DataSource;
@@ -17,8 +18,9 @@ import java.util.*;
 /**
  * 对外公开 API（供外部系统简单集成）：
  * - GET  /api/public/rules                 规则列表
- * - GET  /api/public/rules/{id}/contract   参数契约（含中文名/嵌套）
- * - POST /api/public/run                   执行规则 → {success, result, traceId}
+ * - GET  /api/public/rules/{id}             规则详情（含脚本文本 + 参数契约，SDK 远程加载用）
+ * - GET  /api/public/rules/{id}/contract    参数契约（含中文名/嵌套对象/数组）
+ * - POST /api/public/run                    执行
  *
  * 基于 QL_RULE 标准表 + core 引擎（JdbcRuleLoader），与平台画布配的规则互通。
  */
@@ -67,6 +69,27 @@ public class PublicRuleController {
         out.put("name", def.getName());
         out.put("params", def.getParams());
         return out;
+    }
+
+    /**
+     * 规则详情（含脚本文本与完整参数契约），供 SDK 远程加载（HttpRuleLoader）/ 客户端生成。
+     * 不存在返回 404。
+     */
+    @GetMapping("/rules/{id}")
+    public ResponseEntity<Map<String, Object>> get(@PathVariable String id) {
+        RuleDefinition def = loader.load(id);
+        if (def == null) {
+            return ResponseEntity.status(404).body(Collections.singletonMap("error", "规则不存在: " + id));
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", def.getId());
+        out.put("name", def.getName());
+        out.put("version", def.getVersion());
+        out.put("description", def.getDescription());
+        out.put("enabled", def.isEnabled());
+        out.put("content", def.getContent());
+        out.put("params", def.getParams());
+        return ResponseEntity.ok(out);
     }
 
     /** 执行规则 */

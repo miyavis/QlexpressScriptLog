@@ -89,4 +89,39 @@ class RuleEngineSdkTest {
         Object r3 = engine.execute("返回 拼接(\"A\", \"B\");", Collections.emptyMap()).getResult();
         assertEquals("AB", r3);
     }
-}
+
+    @Test
+    void executeWithTraceCollectsScriptSteps() {
+        RuleEngine engine = RuleEngine.builder().build();
+        TraceRunResult r = engine.executeWithTrace(
+                "记录日志(\"步骤1\", \"a=1\");\n记录日志(\"步骤2\", \"a=2\");\n返回 5;",
+                Collections.emptyMap());
+        assertTrue(r.isSuccess(), r.getError());
+        assertEquals(5, ((Number) r.getValue()).intValue());
+        assertEquals(2, r.getSteps().size());
+        assertEquals("步骤1", r.getSteps().get(0).getStepName());
+        assertEquals("a=1", r.getSteps().get(0).getDetail());
+        assertNotNull(r.getTraceId());
+        assertTrue(r.getDurationMs() >= 0);
+    }
+
+    @Test
+    void runByIdWithTraceValidatesParamsAndReturnsSteps() throws Exception {
+        Path dir = Files.createTempDirectory("sdk-trace-rules");
+        Files.writeString(dir.resolve("log.rule"), "记录日志(\"开始\", \"x\");\n返回 积分 * 2;");
+        Files.writeString(dir.resolve("log.meta.json"),
+                "{\"params\":[{\"name\":\"积分\",\"label\":\"积分\",\"type\":\"number\",\"required\":true}]}");
+
+        RuleEngine engine = RuleEngine.builder().loader(FileRuleLoader.fromDirectory(dir.toString())).build();
+        TraceRunResult ok = engine.runByIdWithTrace("log", Map.of("积分", 21));
+        assertTrue(ok.isSuccess(), ok.getError());
+        assertEquals(42, ((Number) ok.getValue()).intValue());
+        assertEquals(1, ok.getSteps().size());
+        assertEquals("开始", ok.getSteps().get(0).getStepName());
+
+        TraceRunResult bad = engine.runByIdWithTrace("log", Collections.emptyMap());
+        assertFalse(bad.isSuccess());
+        assertTrue(bad.getError().contains("积分"));
+        assertTrue(bad.getSteps().isEmpty());
+    }
+    }

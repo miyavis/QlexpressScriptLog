@@ -14,6 +14,9 @@ import com.example.rulelog.loader.RuleDefinition;
 import com.example.rulelog.loader.RuleLoader;
 import com.example.rulelog.param.ParamDef;
 import com.example.rulelog.param.ParamValidator;
+import com.example.rulelog.model.ServiceCallLog;
+import com.example.rulelog.model.StepLog;
+import com.example.rulelog.trace.StepLogger;
 import com.example.rulelog.trace.TraceParent;
 
 import java.util.ArrayList;
@@ -49,22 +52,40 @@ public class RuleEngine {
     private final Map<String, FunctionMeta> functions = new LinkedHashMap<>();
     private RuleLoader loader;   // 可选：规则来源（SDK 场景用）
 
-    /** 默认构造：安全白名单 + 中文别名 + 表达式轨迹 */
-    public RuleEngine() {
-        this(5000L);
-    }
-
-    public RuleEngine(long defaultTimeoutMillis) {
-        this.defaultTimeoutMillis = defaultTimeoutMillis;
-        this.runner = new Express4Runner(InitOptions.builder()
-                .securityStrategy(QLSecurityStrategy.whiteList(Collections.emptySet())) // 空白名单杜绝 RCE
-                .debug(false)
-                .traceExpression(true)
-                .build());
-        for (String[] alias : CHINESE_ALIASES) {
-            runner.addAlias(alias[0], alias[1]);
+    /**
+         * 默认构造：安全白名单 + 中文别名 + 表达式轨迹 + 脚本 记录日志 采集
+         */
+        public RuleEngine() {
+            this(5000L);
         }
-    }
+
+        public RuleEngine(long defaultTimeoutMillis) {
+            this(defaultTimeoutMillis, true);
+        }
+
+        /**
+         * @param registerScriptLogging 是否注册脚本函数 {@code 记录日志(名称, 内容)} 到 StepLogger。
+         *        platform 层自行注册（并带中文别名），传 false 避免重复注册；SDK 默认 true。
+         */
+        public RuleEngine(long defaultTimeoutMillis, boolean registerScriptLogging) {
+            this.defaultTimeoutMillis = defaultTimeoutMillis;
+            this.runner = new Express4Runner(InitOptions.builder()
+                    .securityStrategy(QLSecurityStrategy.whiteList(Collections.emptySet())) // 空白名单杜绝 RCE
+                    .debug(false)
+                    .traceExpression(true)
+                    .build());
+            for (String[] alias : CHINESE_ALIASES) {
+                runner.addAlias(alias[0], alias[1]);
+            }
+            if (registerScriptLogging) {
+                registerVarArgs("记录日志", args -> {
+                    String stepName = args.length > 0 ? String.valueOf(args[0]) : "未命名步骤";
+                    String detail = args.length > 1 ? String.valueOf(args[1]) : "";
+                    StepLogger.log(stepName, detail);
+                    return "ok";
+                });
+            }
+        }
 
     // ---------- 函数注册 ----------
     /** 注册带 QContext/Parameters 的函数 */
@@ -185,11 +206,62 @@ public class RuleEngine {
             QLResult qr = execute(def.getContent(), params == null ? Collections.emptyMap() : params);
             return Result.ok(qr.getResult(), traceId);
         } catch (Exception e) {
-            return Result.fail(e.getMessage() == null ? e.toString() : e.getMessage(), traceId);
-        }
-    }
+                    return Result.fail(e.getMessage() == null ? e.toString() : e.getMessage(), traceId);
+                }
+            }
 
-    /** builder（SDK 主入口） */
+            /**
+             * 执行脚本并采集步骤/服务调用（SDK 追踪用）。
+             * 脚本中的 记录日志(...) 会产生 StepLog；服务调用需调用方用 StepLogger.beginCall/endCall
+             * 包住（core 无 AOP），或使用平台（其 AOP 自动记录）。
+             */
+            public TraceRunResult executeWithTrace(String script, Map<String, Object> context) {
+                return executeWithTrace(script, context, defaultTimeoutMillis);
+            }
+
+            public TraceRunResult executeWithTrace(String script, Map<String, Object> context, long timeoutMillis) {
+                String traceId = newTraceId();
+                StepLogger.startTrace(traceId);
+                long start = System.currentTimeMillis();
+                QLResult qr = null;
+                Exception failure = null;
+                try {
+                    qr = execute(script, context, timeoutMillis);
+                } catch (Exception e) {
+                    failure = e;
+                }
+                StepLogger.Collector collector = StepLogger.drainAndRemove();
+                long durationMs = Math.max(0, System.currentTimeMillis() - start);
+                List<StepLog> steps = collector == null ? List.of() : collector.getRootSteps();
+                List<ServiceCallLog> calls = collector == null ? List.of() : collector.getRootCalls();
+                if (failure != null) {
+                    String msg = failure.getMessage() == null ? failure.toString() : failure.getMessage();
+                    return TraceRunResult.fail(msg, traceId, durationMs, steps, calls);
+                }
+                return TraceRunResult.ok(qr.getResult(), traceId, durationMs, steps, calls);
+            }
+
+            /** 按规则 ID 执行并返回追踪（与 runById 相同的加载/参数校验，额外带步骤与调用） */
+            public TraceRunResult runByIdWithTrace(String ruleId, Map<String, Object> params) {
+                if (loader == null) {
+                    return TraceRunResult.fail("未配置规则来源（loader）", null, 0, List.of(), List.of());
+                }
+                RuleDefinition def = loader.load(ruleId);
+                if (def == null) {
+                    return TraceRunResult.fail("规则不存在: " + ruleId, null, 0, List.of(), List.of());
+                }
+                List<String> errors = ParamValidator.validate(def.getParams(), params);
+                if (!errors.isEmpty()) {
+                    return TraceRunResult.fail("参数校验失败: " + String.join("; ", errors), null, 0, List.of(), List.of());
+                }
+                return executeWithTrace(def.getContent(), params == null ? Collections.emptyMap() : params, defaultTimeoutMillis);
+            }
+
+            private static String newTraceId() {
+                return UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase();
+            }
+
+            /** builder（SDK 主入口） */
     public static Builder builder() {
         return new Builder();
     }

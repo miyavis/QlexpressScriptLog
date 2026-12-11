@@ -42,15 +42,7 @@ public class JsonToH2LoadRunner implements ApplicationRunner {
     }
 
     private Path resolve(String dir) {
-        Path p = Paths.get(dir);
-        if (p.isAbsolute()) return p;
-        try {
-            org.springframework.boot.system.ApplicationHome home =
-                    new org.springframework.boot.system.ApplicationHome(JsonToH2LoadRunner.class);
-            Path base = home.getDir() == null ? null : home.getDir().toPath();
-            if (base != null) return base.resolve(p).normalize();
-        } catch (Exception e) { /* ignore */ }
-        return Paths.get("").toAbsolutePath().resolve(p).normalize();
+        return DataFiles.resolve(dir);
     }
 
     @Override
@@ -89,11 +81,17 @@ public class JsonToH2LoadRunner implements ApplicationRunner {
                             java.util.function.ToLongFunction<T> sortOf,
                             TypeReference<List<T>> type) {
         List<T> items = read(file, type);
-        if (items == null) {
-            log.info("{} 不存在，保留 H2 {} 现有 {} 条", file, table, count(table));
-            return;
-        }
-        jdbc.update("DELETE FROM " + table);
+            if (items == null) {
+                log.info("{} 不存在，保留 H2 {} 现有 {} 条", file, table, count(table));
+                return;
+            }
+            int existing = count(table);
+            if (existing > 0) {
+                log.info("{} 已有 {} 条，保留运行时数据（不用 JSON 覆盖；如需重置请清空 H2/数据文件）",
+                        table, existing);
+                return;
+            }
+            jdbc.update("DELETE FROM " + table);
         for (T item : items) {
             String id = idOf.apply(item);
             if (id == null) continue;

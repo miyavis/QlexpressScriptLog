@@ -6,7 +6,8 @@ spring:
     name: rule-log
   jackson:
     default-property-inclusion: always
-  # H2 嵌入式数据库（审计日志）：内存模式，重启清空审计（脚本/执行记录仍走 JSON 落盘）
+  # H2 嵌入式数据库（脚本/执行记录/比对/审计）：内存模式，重启清空；
+  # 需要持久化用 --spring.profiles.active=file（见 application-file.yml，H2 文件库）
   datasource:
     url: jdbc:h2:mem:rulelog;DB_CLOSE_DELAY=-1
     driver-class-name: org.h2.Driver

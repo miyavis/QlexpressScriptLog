@@ -138,4 +138,22 @@ class PublicRuleApiTest {
                 .andExpect(jsonPath("$.result").value(42))
                 .andExpect(jsonPath("$.traceId").exists());
     }
-}
+
+    @Test
+    void publicRuleDetailReturnsContentAndParams() throws Exception {
+        String ruleId = "pub_detail_" + System.nanoTime();
+        jdbc.update("MERGE INTO QL_RULE(RULE_ID,RULE_NAME,RULE_CONTENT,PARAM_DEF,VERSION,ENABLED) "
+                + "KEY(RULE_ID) VALUES(?,?,?,?,1,TRUE)",
+                ruleId, "详情规则", "返回 7;",
+                "[{\"name\":\"x\",\"label\":\"X\",\"type\":\"number\"}]");
+
+        mvc.perform(get("/api/public/rules/{id}", ruleId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(ruleId))
+                .andExpect(jsonPath("$.content").value("返回 7;"))
+                .andExpect(jsonPath("$.params[0].label").value("X"));
+
+        mvc.perform(get("/api/public/rules/{id}", "missing_rule"))
+                .andExpect(status().isNotFound());
+    }
+                }
